@@ -37,8 +37,8 @@ Open `http://localhost:5173` in your browser.
 | Role | Email | Password |
 | :--- | :--- | :--- |
 | **Administrator / HR** | `admin@interntrack.io` | `Password123!` |
-| **Mentor / Supervisor** | `mentor@interntrack.io` | `Password123!` |
-| **Student Intern** | `student@interntrack.io` | `Password123!` |
+| **Mentor / Supervisor** | `vishnuvarthan@interntrack.io` | `Password123!` |
+| **Student Intern** | `gayathri@interntrack.io` | `Password123!` |
 
 ## Documentation
 - [API Documentation](docs/API_DOCUMENTATION.md)
