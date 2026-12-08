@@ -9,17 +9,11 @@ export function AuthProvider({ children }) {
   const [loading, setLoading] = useState(true);
 
   const loadUser = useCallback(async () => {
-    const token = localStorage.getItem('interntrack_token');
-    if (!token) {
-      setLoading(false);
-      return;
-    }
     try {
       const { data } = await api.get('/auth/me');
       setUser(data.user);
       setProfileData(data);
     } catch {
-      localStorage.removeItem('interntrack_token');
       setUser(null);
       setProfileData(null);
     } finally {
@@ -28,21 +22,27 @@ export function AuthProvider({ children }) {
   }, []);
 
   useEffect(() => {
+    // Clean up any legacy localStorage token from earlier versions
+    localStorage.removeItem('interntrack_token');
     loadUser();
   }, [loadUser]);
 
   const login = async (email, password) => {
     const { data } = await api.post('/auth/login', { email, password });
-    localStorage.setItem('interntrack_token', data.token);
     setUser(data.user);
     await loadUser();
     return data.user;
   };
 
-  const logout = () => {
-    localStorage.removeItem('interntrack_token');
-    setUser(null);
-    setProfileData(null);
+  const logout = async () => {
+    try {
+      await api.post('/auth/logout');
+    } catch {
+      // ignore network errors during logout
+    } finally {
+      setUser(null);
+      setProfileData(null);
+    }
   };
 
   return (

@@ -99,8 +99,53 @@ const evaluationSchema = z.object({
 
 const certificateIssueSchema = z.object({
   student_internship_id: z.string().min(1),
-  signatory_name: z.string().optional(),
-  signatory_title: z.string().optional()
+  signatory_name: z.string().max(120).optional(),
+  signatory_title: z.string().max(120).optional()
+});
+
+const updateProfileSchema = z.object({
+  full_name: z.string().trim().min(2, 'Full name must be at least 2 characters').max(120),
+  phone: z.string().trim().max(30).optional().nullable()
+});
+
+const updatePasswordSchema = z.object({
+  current_password: z.string().min(1, 'Current password is required'),
+  new_password: z.string().min(8, 'New password must be at least 8 characters').max(128)
+});
+
+const updateStudentSchema = z.object({
+  full_name: z.string().trim().min(2).max(120).optional(),
+  email: z.string().email().max(180).optional(),
+  phone: z.string().trim().max(30).optional(),
+  password: z.string().min(6).max(128).optional(),
+  college: z.string().trim().min(2).max(180).optional(),
+  department: z.string().trim().min(2).max(120).optional(),
+  graduation_year: z.coerce.number().int().min(2020).max(2035).optional(),
+  skills: z.string().max(500).optional(),
+  account_status: z.enum(['active', 'inactive', 'suspended']).optional(),
+  mentor_id: z.string().optional().nullable(),
+  batch_id: z.string().optional().nullable(),
+  status: z.enum(['onboarding', 'active', 'pending_completion', 'completed', 'terminated']).optional()
+});
+
+const updateMentorSchema = z.object({
+  full_name: z.string().trim().min(2).max(120).optional(),
+  email: z.string().email().max(180).optional(),
+  phone: z.string().trim().max(30).optional(),
+  password: z.string().min(6).max(128).optional(),
+  department: z.string().trim().min(2).max(120).optional(),
+  designation: z.string().trim().min(2).max(120).optional(),
+  expertise: z.string().trim().min(2).max(300).optional(),
+  max_interns: z.coerce.number().int().min(1).max(50).optional(),
+  account_status: z.enum(['active', 'inactive', 'suspended']).optional()
+});
+
+const updateProgramSchema = programSchema.partial();
+
+const reviewTaskSchema = z.object({
+  status: z.enum(['completed', 'revision_required', 'under_review']),
+  mentor_feedback: z.string().max(2000).optional().default(''),
+  rating: z.coerce.number().int().min(1).max(5).optional().nullable()
 });
 
 module.exports = {
@@ -113,5 +158,11 @@ module.exports = {
   leaveRequestSchema,
   taskSchema,
   evaluationSchema,
-  certificateIssueSchema
+  certificateIssueSchema,
+  updateProfileSchema,
+  updatePasswordSchema,
+  updateStudentSchema,
+  updateMentorSchema,
+  updateProgramSchema,
+  reviewTaskSchema
 };

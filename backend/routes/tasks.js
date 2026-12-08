@@ -3,8 +3,8 @@ const { v4: uuidv4 } = require('uuid');
 const { db } = require('../config/db');
 const { authenticate, authorize } = require('../middleware/auth');
 const { validate } = require('../middleware/validate');
-const { upload } = require('../middleware/upload');
-const { taskSchema } = require('../validators/schemas');
+const { upload, verifyUploadedFile } = require('../middleware/upload');
+const { taskSchema, reviewTaskSchema } = require('../validators/schemas');
 const { logAudit } = require('../utils/audit');
 const { createNotification } = require('../utils/notify');
 
@@ -58,7 +58,7 @@ router.get('/', authenticate, (req, res) => {
 });
 
 // POST /api/tasks
-router.post('/', authenticate, authorize('admin', 'mentor'), upload.single('attachment'), validate(taskSchema), (req, res) => {
+router.post('/', authenticate, authorize('admin', 'mentor'), upload.single('attachment'), verifyUploadedFile, validate(taskSchema), (req, res) => {
   const d = req.validated;
   const si = db.prepare(`
     SELECT si.*, sp.profile_id as student_profile_id
@@ -121,7 +121,7 @@ router.patch('/:id/status', authenticate, (req, res) => {
 });
 
 // POST /api/tasks/:id/submit
-router.post('/:id/submit', authenticate, authorize('student'), upload.single('file'), (req, res) => {
+router.post('/:id/submit', authenticate, authorize('student'), upload.single('file'), verifyUploadedFile, (req, res) => {
   const { submission_notes, submission_url } = req.body;
   if (!submission_notes || String(submission_notes).trim().length < 3) {
     return res.status(400).json({ error: 'Submission notes are required' });
@@ -172,11 +172,8 @@ router.post('/:id/submit', authenticate, authorize('student'), upload.single('fi
 });
 
 // POST /api/tasks/:id/review
-router.post('/:id/review', authenticate, authorize('admin', 'mentor'), (req, res) => {
-  const { status, mentor_feedback, rating } = req.body;
-  if (!['completed', 'revision_required', 'under_review'].includes(status)) {
-    return res.status(400).json({ error: 'Invalid review status' });
-  }
+router.post('/:id/review', authenticate, authorize('admin', 'mentor'), validate(reviewTaskSchema), (req, res) => {
+  const { status, mentor_feedback, rating } = req.validated;
 
   const task = db.prepare(`
     SELECT t.*, si.mentor_id, sp.profile_id as student_profile_id

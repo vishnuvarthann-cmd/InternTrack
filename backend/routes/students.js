@@ -4,8 +4,8 @@ const { v4: uuidv4 } = require('uuid');
 const { db } = require('../config/db');
 const { authenticate, authorize } = require('../middleware/auth');
 const { validate } = require('../middleware/validate');
-const { upload } = require('../middleware/upload');
-const { createStudentSchema } = require('../validators/schemas');
+const { upload, verifyUploadedFile } = require('../middleware/upload');
+const { createStudentSchema, updateStudentSchema } = require('../validators/schemas');
 const { logAudit } = require('../utils/audit');
 const { createNotification } = require('../utils/notify');
 
@@ -93,7 +93,7 @@ router.get('/', authenticate, authorize('admin', 'mentor'), (req, res) => {
 });
 
 // POST /api/students
-router.post('/', authenticate, authorize('admin'), upload.single('avatar'), validate(createStudentSchema), (req, res) => {
+router.post('/', authenticate, authorize('admin'), upload.single('avatar'), verifyUploadedFile, validate(createStudentSchema), (req, res) => {
   const data = req.validated;
 
   const existingEmail = db.prepare('SELECT id FROM profiles WHERE lower(email) = lower(?)').get(data.email);
@@ -134,7 +134,8 @@ router.post('/', authenticate, authorize('admin'), upload.single('avatar'), vali
     db.exec('COMMIT');
   } catch (err) {
     db.exec('ROLLBACK');
-    return res.status(500).json({ error: 'Failed to register student: ' + err.message });
+    console.error('Register student error:', err.message);
+    return res.status(500).json({ error: 'Failed to register student' });
   }
 
   createNotification({
@@ -262,12 +263,12 @@ router.get('/:id', authenticate, (req, res) => {
 });
 
 // PATCH /api/students/:id
-router.patch('/:id', authenticate, authorize('admin'), (req, res) => {
+router.patch('/:id', authenticate, authorize('admin'), validate(updateStudentSchema), (req, res) => {
   const { id } = req.params;
   const student = db.prepare('SELECT * FROM student_profiles WHERE id = ?').get(id);
   if (!student) return res.status(404).json({ error: 'Student not found' });
 
-  const { full_name, email, phone, password, college, department, graduation_year, skills, account_status, mentor_id, batch_id, status } = req.body;
+  const { full_name, email, phone, password, college, department, graduation_year, skills, account_status, mentor_id, batch_id, status } = req.validated;
 
   if (email) {
     const dup = db.prepare('SELECT id FROM profiles WHERE lower(email) = lower(?) AND id != ?').get(email, student.profile_id);

@@ -164,7 +164,8 @@ router.post('/issue', authenticate, authorize('admin'), validate(certificateIssu
     db.exec('COMMIT');
   } catch (err) {
     db.exec('ROLLBACK');
-    return res.status(500).json({ error: 'Failed to issue certificate: ' + err.message });
+    console.error('Issue certificate error:', err.message);
+    return res.status(500).json({ error: 'Failed to issue certificate' });
   }
 
   createNotification({
@@ -221,8 +222,22 @@ router.patch('/:id/reissue', authenticate, authorize('admin'), (req, res) => {
 
 // GET /api/certificates/:id/qr
 router.get('/:id/qr', authenticate, async (req, res) => {
-  const cert = db.prepare('SELECT * FROM certificates WHERE id = ?').get(req.params.id);
+  const cert = db.prepare(`
+    SELECT c.*, sp.profile_id as student_profile_id
+    FROM certificates c
+    JOIN student_internships si ON si.id = c.student_internship_id
+    JOIN student_profiles sp ON sp.id = si.student_id
+    WHERE c.id = ?
+  `).get(req.params.id);
   if (!cert) return res.status(404).json({ error: 'Certificate not found' });
+
+  if (req.user.role === 'student') {
+    if (cert.student_profile_id !== req.user.id || cert.status !== 'issued') {
+      return res.status(403).json({ error: 'Access denied' });
+    }
+  } else if (req.user.role !== 'admin') {
+    return res.status(403).json({ error: 'Access denied' });
+  }
 
   const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:5173';
   const verifyUrl = `${frontendUrl}/verify/${cert.verification_code}`;

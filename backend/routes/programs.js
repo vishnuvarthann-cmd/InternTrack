@@ -3,7 +3,7 @@ const { v4: uuidv4 } = require('uuid');
 const { db } = require('../config/db');
 const { authenticate, authorize } = require('../middleware/auth');
 const { validate } = require('../middleware/validate');
-const { programSchema, batchSchema } = require('../validators/schemas');
+const { programSchema, batchSchema, updateProgramSchema } = require('../validators/schemas');
 const { logAudit } = require('../utils/audit');
 
 const router = express.Router();
@@ -61,11 +61,11 @@ router.post('/', authenticate, authorize('admin'), validate(programSchema), (req
 });
 
 // PATCH /api/programs/:id
-router.patch('/:id', authenticate, authorize('admin'), (req, res) => {
+router.patch('/:id', authenticate, authorize('admin'), validate(updateProgramSchema), (req, res) => {
   const existing = db.prepare('SELECT * FROM internship_programs WHERE id = ?').get(req.params.id);
   if (!existing) return res.status(404).json({ error: 'Program not found' });
 
-  const { title, domain, description, duration_weeks, working_days, min_attendance_pct, start_date, end_date, status } = req.body;
+  const { title, domain, description, duration_weeks, working_days, min_attendance_pct, start_date, end_date, status } = req.validated;
   db.prepare(`
     UPDATE internship_programs
     SET title = COALESCE(?, title),

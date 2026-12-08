@@ -4,7 +4,7 @@ const { v4: uuidv4 } = require('uuid');
 const { db } = require('../config/db');
 const { authenticate, authorize } = require('../middleware/auth');
 const { validate } = require('../middleware/validate');
-const { createMentorSchema } = require('../validators/schemas');
+const { createMentorSchema, updateMentorSchema } = require('../validators/schemas');
 const { logAudit } = require('../utils/audit');
 
 const router = express.Router();
@@ -50,7 +50,8 @@ router.post('/', authenticate, authorize('admin'), validate(createMentorSchema),
     db.exec('COMMIT');
   } catch (err) {
     db.exec('ROLLBACK');
-    return res.status(500).json({ error: 'Failed to create mentor: ' + err.message });
+    console.error('Create mentor error:', err.message);
+    return res.status(500).json({ error: 'Failed to create mentor' });
   }
 
   logAudit({ req, action: 'MENTOR_CREATED', entityType: 'mentor_profile', entityId: mentorId, details: { fullName: data.full_name } });
@@ -58,12 +59,12 @@ router.post('/', authenticate, authorize('admin'), validate(createMentorSchema),
 });
 
 // PATCH /api/mentors/:id
-router.patch('/:id', authenticate, authorize('admin'), (req, res) => {
+router.patch('/:id', authenticate, authorize('admin'), validate(updateMentorSchema), (req, res) => {
   const { id } = req.params;
   const mentor = db.prepare('SELECT * FROM mentor_profiles WHERE id = ?').get(id);
   if (!mentor) return res.status(404).json({ error: 'Mentor not found' });
 
-  const { full_name, email, phone, password, department, designation, expertise, max_interns, account_status } = req.body;
+  const { full_name, email, phone, password, department, designation, expertise, max_interns, account_status } = req.validated;
 
   if (email) {
     const dup = db.prepare('SELECT id FROM profiles WHERE lower(email) = lower(?) AND id != ?').get(email, mentor.profile_id);
