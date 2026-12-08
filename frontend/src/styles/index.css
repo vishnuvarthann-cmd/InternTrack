@@ -1,0 +1,62 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    color: #111827;
+    background-color: #F8FAFC;
+  }
+
+  *:focus-visible {
+    outline: 2px solid #2563EB;
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  .it-card {
+    @apply bg-white border border-[#E2E8F0] rounded-[12px] shadow-card;
+  }
+
+  .it-btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-colors duration-150 disabled:opacity-50 disabled:cursor-not-allowed;
+  }
+
+  .it-btn-primary {
+    @apply it-btn bg-[#2563EB] text-white hover:bg-[#1D4ED8];
+  }
+
+  .it-btn-navy {
+    @apply it-btn bg-[#172554] text-white hover:bg-[#1E3A8A];
+  }
+
+  .it-btn-secondary {
+    @apply it-btn bg-white text-[#111827] border border-[#E2E8F0] hover:bg-[#F8FAFC];
+  }
+
+  .it-btn-danger {
+    @apply it-btn bg-[#DC2626] text-white hover:bg-red-700;
+  }
+
+  .it-btn-ghost {
+    @apply it-btn text-[#64748B] hover:text-[#111827] hover:bg-[#F1F5F9];
+  }
+
+  .it-input {
+    @apply w-full rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-sm text-[#111827] placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/15 focus:outline-none transition;
+  }
+
+  .it-label {
+    @apply block text-xs font-semibold uppercase tracking-wider text-[#64748B] mb-1.5;
+  }
+
+  .it-th {
+    @apply px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-[#64748B] bg-[#F8FAFC] border-b border-[#E2E8F0];
+  }
+
+  .it-td {
+    @apply px-4 py-3.5 text-sm text-[#111827] border-b border-[#E2E8F0];
+  }
+}
