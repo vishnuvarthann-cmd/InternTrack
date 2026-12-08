@@ -1,7 +1,7 @@
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const { v4: uuidv4 } = require('uuid');
-const { db } = require('../config/db');
+const { queryOne, queryAll, execute, withTransaction } = require('../config/db');
 const { authenticate, authorize } = require('../middleware/auth');
 const { validate } = require('../middleware/validate');
 const { createMentorSchema, updateMentorSchema } = require('../validators/schemas');
@@ -10,46 +10,51 @@ const { logAudit } = require('../utils/audit');
 const router = express.Router();
 
 // GET /api/mentors
-router.get('/', authenticate, authorize('admin', 'mentor'), (req, res) => {
-  const mentors = db.prepare(`
+router.get('/', authenticate, authorize('admin', 'mentor'), async (req, res) => {
+  const mentors = (await queryAll(`
     SELECT mp.*, p.full_name, p.email, p.phone, p.account_status,
            (SELECT COUNT(*) FROM student_internships si WHERE si.mentor_id = mp.id AND si.status IN ('active', 'onboarding')) as active_interns_count,
            (SELECT COUNT(*) FROM student_internships si WHERE si.mentor_id = mp.id) as total_interns_count
     FROM mentor_profiles mp
     JOIN profiles p ON p.id = mp.profile_id
     ORDER BY p.full_name ASC
-  `).all();
+  `)).map((m) => ({
+    ...m,
+    active_interns_count: Number(m.active_interns_count || 0),
+    total_interns_count: Number(m.total_interns_count || 0)
+  }));
 
   res.json({ data: mentors });
 });
 
 // POST /api/mentors
-router.post('/', authenticate, authorize('admin'), validate(createMentorSchema), (req, res) => {
+router.post('/', authenticate, authorize('admin'), validate(createMentorSchema), async (req, res) => {
   const data = req.validated;
-  const exists = db.prepare('SELECT id FROM profiles WHERE lower(email) = lower(?)').get(data.email);
+  const exists = await queryOne('SELECT id FROM profiles WHERE lower(email) = lower(?)', [data.email]);
   if (exists) return res.status(409).json({ error: 'Email already registered' });
 
-  const empExists = db.prepare('SELECT id FROM mentor_profiles WHERE employee_id = ?').get(data.employee_id);
+  const empExists = await queryOne('SELECT id FROM mentor_profiles WHERE employee_id = ?', [data.employee_id]);
   if (empExists) return res.status(409).json({ error: 'Employee ID already exists' });
 
   const profileId = uuidv4();
   const mentorId = uuidv4();
   const passwordHash = bcrypt.hashSync(data.password || 'Password123!', 10);
 
-  db.exec('BEGIN TRANSACTION');
   try {
-    db.prepare(`
-      INSERT INTO profiles (id, email, password_hash, full_name, role, phone, account_status)
-      VALUES (?, ?, ?, ?, 'mentor', ?, 'active')
-    `).run(profileId, data.email, passwordHash, data.full_name, data.phone);
+    await withTransaction(async (tx) => {
+      await tx.execute(
+        `INSERT INTO profiles (id, email, password_hash, full_name, role, phone, account_status)
+         VALUES (?, ?, ?, ?, 'mentor', ?, 'active')`,
+        [profileId, data.email, passwordHash, data.full_name, data.phone]
+      );
 
-    db.prepare(`
-      INSERT INTO mentor_profiles (id, profile_id, employee_id, department, designation, expertise, max_interns, bio)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(mentorId, profileId, data.employee_id, data.department, data.designation, data.expertise, data.max_interns, data.bio || '');
-    db.exec('COMMIT');
+      await tx.execute(
+        `INSERT INTO mentor_profiles (id, profile_id, employee_id, department, designation, expertise, max_interns, bio)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [mentorId, profileId, data.employee_id, data.department, data.designation, data.expertise, data.max_interns, data.bio || '']
+      );
+    });
   } catch (err) {
-    db.exec('ROLLBACK');
     console.error('Create mentor error:', err.message);
     return res.status(500).json({ error: 'Failed to create mentor' });
   }
@@ -59,60 +64,63 @@ router.post('/', authenticate, authorize('admin'), validate(createMentorSchema),
 });
 
 // PATCH /api/mentors/:id
-router.patch('/:id', authenticate, authorize('admin'), validate(updateMentorSchema), (req, res) => {
+router.patch('/:id', authenticate, authorize('admin'), validate(updateMentorSchema), async (req, res) => {
   const { id } = req.params;
-  const mentor = db.prepare('SELECT * FROM mentor_profiles WHERE id = ?').get(id);
+  const mentor = await queryOne('SELECT * FROM mentor_profiles WHERE id = ?', [id]);
   if (!mentor) return res.status(404).json({ error: 'Mentor not found' });
 
   const { full_name, email, phone, password, department, designation, expertise, max_interns, account_status } = req.validated;
 
   if (email) {
-    const dup = db.prepare('SELECT id FROM profiles WHERE lower(email) = lower(?) AND id != ?').get(email, mentor.profile_id);
+    const dup = await queryOne('SELECT id FROM profiles WHERE lower(email) = lower(?) AND id != ?', [email, mentor.profile_id]);
     if (dup) return res.status(409).json({ error: 'Another user already uses this email' });
   }
 
   const passwordHash = password && String(password).length >= 6 ? bcrypt.hashSync(password, 10) : null;
 
   if (full_name || email || phone || account_status || passwordHash) {
-    db.prepare(`
-      UPDATE profiles
-      SET full_name = COALESCE(?, full_name),
-          email = COALESCE(?, email),
-          phone = COALESCE(?, phone),
-          password_hash = COALESCE(?, password_hash),
-          account_status = COALESCE(?, account_status),
-          updated_at = datetime('now')
-      WHERE id = ?
-    `).run(full_name ?? null, email ?? null, phone ?? null, passwordHash, account_status ?? null, mentor.profile_id);
+    await execute(
+      `UPDATE profiles
+       SET full_name = COALESCE(?, full_name),
+           email = COALESCE(?, email),
+           phone = COALESCE(?, phone),
+           password_hash = COALESCE(?, password_hash),
+           account_status = COALESCE(?, account_status),
+           updated_at = datetime('now')
+       WHERE id = ?`,
+      [full_name ?? null, email ?? null, phone ?? null, passwordHash, account_status ?? null, mentor.profile_id]
+    );
   }
 
-  db.prepare(`
-    UPDATE mentor_profiles
-    SET department = COALESCE(?, department),
-        designation = COALESCE(?, designation),
-        expertise = COALESCE(?, expertise),
-        max_interns = COALESCE(?, max_interns),
-        updated_at = datetime('now')
-    WHERE id = ?
-  `).run(department ?? null, designation ?? null, expertise ?? null, max_interns ? Number(max_interns) : null, id);
+  await execute(
+    `UPDATE mentor_profiles
+     SET department = COALESCE(?, department),
+         designation = COALESCE(?, designation),
+         expertise = COALESCE(?, expertise),
+         max_interns = COALESCE(?, max_interns),
+         updated_at = datetime('now')
+     WHERE id = ?`,
+    [department ?? null, designation ?? null, expertise ?? null, max_interns ? Number(max_interns) : null, id]
+  );
 
   logAudit({ req, action: 'MENTOR_UPDATED', entityType: 'mentor_profile', entityId: id });
   res.json({ message: 'Mentor updated successfully' });
 });
 
 // DELETE /api/mentors/:id
-router.delete('/:id', authenticate, authorize('admin'), (req, res) => {
+router.delete('/:id', authenticate, authorize('admin'), async (req, res) => {
   const { id } = req.params;
-  const mentor = db.prepare(`
-    SELECT mp.id, mp.profile_id, p.full_name
-    FROM mentor_profiles mp
-    JOIN profiles p ON p.id = mp.profile_id
-    WHERE mp.id = ?
-  `).get(id);
+  const mentor = await queryOne(
+    `SELECT mp.id, mp.profile_id, p.full_name
+     FROM mentor_profiles mp
+     JOIN profiles p ON p.id = mp.profile_id
+     WHERE mp.id = ?`,
+    [id]
+  );
 
   if (!mentor) return res.status(404).json({ error: 'Mentor not found' });
 
-  db.prepare('DELETE FROM profiles WHERE id = ?').run(mentor.profile_id);
+  await execute('DELETE FROM profiles WHERE id = ?', [mentor.profile_id]);
   logAudit({
     req,
     action: 'MENTOR_DELETED',

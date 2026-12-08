@@ -1,7 +1,7 @@
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const { v4: uuidv4 } = require('uuid');
-const { db } = require('../config/db');
+const { queryOne, queryAll, execute, withTransaction } = require('../config/db');
 const { authenticate, authorize } = require('../middleware/auth');
 const { validate } = require('../middleware/validate');
 const { upload, verifyUploadedFile } = require('../middleware/upload');
@@ -12,7 +12,7 @@ const { createNotification } = require('../utils/notify');
 const router = express.Router();
 
 // GET /api/students
-router.get('/', authenticate, authorize('admin', 'mentor'), (req, res) => {
+router.get('/', authenticate, authorize('admin', 'mentor'), async (req, res) => {
   const { search = '', department = '', domain = '', status = '', graduation_year = '', sort = 'newest', page = 1, limit = 10 } = req.query;
 
   const where = [];
@@ -67,19 +67,20 @@ router.get('/', authenticate, authorize('admin', 'mentor'), (req, res) => {
     ${whereSql}
   `;
 
-  const total = db.prepare(`SELECT COUNT(DISTINCT sp.id) as c ${baseQuery}`).get(...params).c;
+  const total = Number((await queryOne(`SELECT COUNT(DISTINCT sp.id) as c ${baseQuery}`, params)).c);
 
-  const rows = db.prepare(`
-    SELECT sp.id, sp.profile_id, sp.student_code, sp.college, sp.registration_number, sp.department, sp.graduation_year, sp.skills,
-           p.full_name, p.email, p.phone, p.avatar_url, p.account_status, p.created_at,
-           si.id as internship_id, si.joining_date, si.completion_date, si.status as internship_status,
-           ip.id as program_id, ip.title as program_title, ip.domain, ip.duration_weeks,
-           ib.id as batch_id, ib.name as batch_name,
-           mp.id as mentor_id, mp_p.full_name as mentor_name
-    ${baseQuery}
-    ${orderSql}
-    LIMIT ? OFFSET ?
-  `).all(...params, limitNum, offset);
+  const rows = await queryAll(
+    `SELECT sp.id, sp.profile_id, sp.student_code, sp.college, sp.registration_number, sp.department, sp.graduation_year, sp.skills,
+            p.full_name, p.email, p.phone, p.avatar_url, p.account_status, p.created_at,
+            si.id as internship_id, si.joining_date, si.completion_date, si.status as internship_status,
+            ip.id as program_id, ip.title as program_title, ip.domain, ip.duration_weeks,
+            ib.id as batch_id, ib.name as batch_name,
+            mp.id as mentor_id, mp_p.full_name as mentor_name
+     ${baseQuery}
+     ${orderSql}
+     LIMIT ? OFFSET ?`,
+    [...params, limitNum, offset]
+  );
 
   res.json({
     data: rows,
@@ -93,15 +94,15 @@ router.get('/', authenticate, authorize('admin', 'mentor'), (req, res) => {
 });
 
 // POST /api/students
-router.post('/', authenticate, authorize('admin'), upload.single('avatar'), verifyUploadedFile, validate(createStudentSchema), (req, res) => {
+router.post('/', authenticate, authorize('admin'), upload.single('avatar'), verifyUploadedFile, validate(createStudentSchema), async (req, res) => {
   const data = req.validated;
 
-  const existingEmail = db.prepare('SELECT id FROM profiles WHERE lower(email) = lower(?)').get(data.email);
+  const existingEmail = await queryOne('SELECT id FROM profiles WHERE lower(email) = lower(?)', [data.email]);
   if (existingEmail) {
     return res.status(409).json({ error: 'A user with this email already exists' });
   }
 
-  const existingReg = db.prepare('SELECT id FROM student_profiles WHERE registration_number = ?').get(data.registration_number);
+  const existingReg = await queryOne('SELECT id FROM student_profiles WHERE registration_number = ?', [data.registration_number]);
   if (existingReg) {
     return res.status(409).json({ error: 'A student with this registration number already exists' });
   }
@@ -109,31 +110,32 @@ router.post('/', authenticate, authorize('admin'), upload.single('avatar'), veri
   const profileId = uuidv4();
   const studentProfileId = uuidv4();
   const internshipId = uuidv4();
-  const count = db.prepare('SELECT COUNT(*) as c FROM student_profiles').get().c;
+  const count = Number((await queryOne('SELECT COUNT(*) as c FROM student_profiles')).c);
   const studentCode = `INT-2026-${String(count + 1).padStart(3, '0')}`;
   const passwordHash = bcrypt.hashSync(data.password || 'Password123!', 10);
   const avatarUrl = req.file ? `/uploads/${req.file.filename}` : null;
 
-  db.exec('BEGIN TRANSACTION');
   try {
-    db.prepare(`
-      INSERT INTO profiles (id, email, password_hash, full_name, role, phone, avatar_url, account_status)
-      VALUES (?, ?, ?, ?, 'student', ?, ?, ?)
-    `).run(profileId, data.email, passwordHash, data.full_name, data.phone, avatarUrl, data.account_status);
+    await withTransaction(async (tx) => {
+      await tx.execute(
+        `INSERT INTO profiles (id, email, password_hash, full_name, role, phone, avatar_url, account_status)
+         VALUES (?, ?, ?, ?, 'student', ?, ?, ?)`,
+        [profileId, data.email, passwordHash, data.full_name, data.phone, avatarUrl, data.account_status]
+      );
 
-    db.prepare(`
-      INSERT INTO student_profiles (id, profile_id, student_code, college, registration_number, department, graduation_year, skills)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(studentProfileId, profileId, studentCode, data.college, data.registration_number, data.department, data.graduation_year, data.skills || '');
+      await tx.execute(
+        `INSERT INTO student_profiles (id, profile_id, student_code, college, registration_number, department, graduation_year, skills)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [studentProfileId, profileId, studentCode, data.college, data.registration_number, data.department, data.graduation_year, data.skills || '']
+      );
 
-    db.prepare(`
-      INSERT INTO student_internships (id, student_id, program_id, batch_id, mentor_id, joining_date, completion_date, status)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 'active')
-    `).run(internshipId, studentProfileId, data.program_id, data.batch_id || null, data.mentor_id || null, data.joining_date, data.completion_date);
-
-    db.exec('COMMIT');
+      await tx.execute(
+        `INSERT INTO student_internships (id, student_id, program_id, batch_id, mentor_id, joining_date, completion_date, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'active')`,
+        [internshipId, studentProfileId, data.program_id, data.batch_id || null, data.mentor_id || null, data.joining_date, data.completion_date]
+      );
+    });
   } catch (err) {
-    db.exec('ROLLBACK');
     console.error('Register student error:', err.message);
     return res.status(500).json({ error: 'Failed to register student' });
   }
@@ -147,7 +149,7 @@ router.post('/', authenticate, authorize('admin'), upload.single('avatar'), veri
   });
 
   if (data.mentor_id) {
-    const mentor = db.prepare('SELECT profile_id FROM mentor_profiles WHERE id = ?').get(data.mentor_id);
+    const mentor = await queryOne('SELECT profile_id FROM mentor_profiles WHERE id = ?', [data.mentor_id]);
     if (mentor) {
       createNotification({
         userId: mentor.profile_id,
@@ -174,35 +176,36 @@ router.post('/', authenticate, authorize('admin'), upload.single('avatar'), veri
 });
 
 // GET /api/students/:id
-router.get('/:id', authenticate, (req, res) => {
+router.get('/:id', authenticate, async (req, res) => {
   const { id } = req.params;
-  const student = db.prepare(`
-    SELECT sp.*, p.full_name, p.email, p.phone, p.avatar_url, p.account_status, p.created_at as registered_at
-    FROM student_profiles sp
-    JOIN profiles p ON p.id = sp.profile_id
-    WHERE sp.id = ?
-  `).get(id);
+  const student = await queryOne(
+    `SELECT sp.*, p.full_name, p.email, p.phone, p.avatar_url, p.account_status, p.created_at as registered_at
+     FROM student_profiles sp
+     JOIN profiles p ON p.id = sp.profile_id
+     WHERE sp.id = ?`,
+    [id]
+  );
 
   if (!student) return res.status(404).json({ error: 'Student not found' });
 
-  // Authorization: student can only view self
   if (req.user.role === 'student' && student.profile_id !== req.user.id) {
     return res.status(403).json({ error: 'Access denied' });
   }
 
-  const internship = db.prepare(`
-    SELECT si.*, ip.title as program_title, ip.domain, ip.duration_weeks,
-           ib.name as batch_name, ib.batch_code,
-           mp.id as mentor_id, mp.designation as mentor_designation, mp.department as mentor_department,
-           mp_p.full_name as mentor_name, mp_p.email as mentor_email, mp_p.phone as mentor_phone
-    FROM student_internships si
-    JOIN internship_programs ip ON ip.id = si.program_id
-    LEFT JOIN internship_batches ib ON ib.id = si.batch_id
-    LEFT JOIN mentor_profiles mp ON mp.id = si.mentor_id
-    LEFT JOIN profiles mp_p ON mp_p.id = mp.profile_id
-    WHERE si.student_id = ?
-    ORDER BY si.created_at DESC LIMIT 1
-  `).get(student.id);
+  const internship = await queryOne(
+    `SELECT si.*, ip.title as program_title, ip.domain, ip.duration_weeks,
+            ib.name as batch_name, ib.batch_code,
+            mp.id as mentor_id, mp.designation as mentor_designation, mp.department as mentor_department,
+            mp_p.full_name as mentor_name, mp_p.email as mentor_email, mp_p.phone as mentor_phone
+     FROM student_internships si
+     JOIN internship_programs ip ON ip.id = si.program_id
+     LEFT JOIN internship_batches ib ON ib.id = si.batch_id
+     LEFT JOIN mentor_profiles mp ON mp.id = si.mentor_id
+     LEFT JOIN profiles mp_p ON mp_p.id = mp.profile_id
+     WHERE si.student_id = ?
+     ORDER BY si.created_at DESC LIMIT 1`,
+    [student.id]
+  );
 
   if (req.user.role === 'mentor' && internship?.mentor_id !== req.user.mentorProfileId) {
     return res.status(403).json({ error: 'You can only view interns assigned to you' });
@@ -215,9 +218,10 @@ router.get('/:id', authenticate, (req, res) => {
   let certificate = null;
 
   if (internship) {
-    attendanceRecords = db.prepare(`
-      SELECT * FROM attendance WHERE student_internship_id = ? ORDER BY attendance_date DESC
-    `).all(internship.id);
+    attendanceRecords = await queryAll(
+      'SELECT * FROM attendance WHERE student_internship_id = ? ORDER BY attendance_date DESC',
+      [internship.id]
+    );
 
     const present = attendanceRecords.filter((a) => a.status === 'present').length;
     const absent = attendanceRecords.filter((a) => a.status === 'absent').length;
@@ -232,23 +236,25 @@ router.get('/:id', authenticate, (req, res) => {
       percentage: applicable > 0 ? Number(((present / applicable) * 100).toFixed(1)) : 0
     };
 
-    tasks = db.prepare('SELECT * FROM tasks WHERE student_internship_id = ? ORDER BY due_date DESC').all(internship.id);
-    evaluations = db.prepare(`
-      SELECT pe.*, p.full_name as evaluator_name
-      FROM performance_evaluations pe
-      JOIN profiles p ON p.id = pe.evaluator_id
-      WHERE pe.student_internship_id = ?
-      ORDER BY pe.created_at DESC
-    `).all(internship.id);
-    certificate = db.prepare('SELECT * FROM certificates WHERE student_internship_id = ?').get(internship.id) || null;
+    tasks = await queryAll('SELECT * FROM tasks WHERE student_internship_id = ? ORDER BY due_date DESC', [internship.id]);
+    evaluations = await queryAll(
+      `SELECT pe.*, p.full_name as evaluator_name
+       FROM performance_evaluations pe
+       JOIN profiles p ON p.id = pe.evaluator_id
+       WHERE pe.student_internship_id = ?
+       ORDER BY pe.created_at DESC`,
+      [internship.id]
+    );
+    certificate = (await queryOne('SELECT * FROM certificates WHERE student_internship_id = ?', [internship.id])) || null;
   }
 
-  const timeline = db.prepare(`
-    SELECT action, entity_type, details, created_at, actor_name
-    FROM audit_logs
-    WHERE entity_id = ? OR entity_id = ?
-    ORDER BY created_at DESC LIMIT 15
-  `).all(student.id, internship?.id || '');
+  const timeline = await queryAll(
+    `SELECT action, entity_type, details, created_at, actor_name
+     FROM audit_logs
+     WHERE entity_id = ? OR entity_id = ?
+     ORDER BY created_at DESC LIMIT 15`,
+    [student.id, internship?.id || '']
+  );
 
   res.json({
     student,
@@ -263,52 +269,55 @@ router.get('/:id', authenticate, (req, res) => {
 });
 
 // PATCH /api/students/:id
-router.patch('/:id', authenticate, authorize('admin'), validate(updateStudentSchema), (req, res) => {
+router.patch('/:id', authenticate, authorize('admin'), validate(updateStudentSchema), async (req, res) => {
   const { id } = req.params;
-  const student = db.prepare('SELECT * FROM student_profiles WHERE id = ?').get(id);
+  const student = await queryOne('SELECT * FROM student_profiles WHERE id = ?', [id]);
   if (!student) return res.status(404).json({ error: 'Student not found' });
 
   const { full_name, email, phone, password, college, department, graduation_year, skills, account_status, mentor_id, batch_id, status } = req.validated;
 
   if (email) {
-    const dup = db.prepare('SELECT id FROM profiles WHERE lower(email) = lower(?) AND id != ?').get(email, student.profile_id);
+    const dup = await queryOne('SELECT id FROM profiles WHERE lower(email) = lower(?) AND id != ?', [email, student.profile_id]);
     if (dup) return res.status(409).json({ error: 'Another user already uses this email' });
   }
 
   const passwordHash = password && String(password).length >= 6 ? bcrypt.hashSync(password, 10) : null;
 
   if (full_name || email || phone || account_status || passwordHash) {
-    db.prepare(`
-      UPDATE profiles
-      SET full_name = COALESCE(?, full_name),
-          email = COALESCE(?, email),
-          phone = COALESCE(?, phone),
-          password_hash = COALESCE(?, password_hash),
-          account_status = COALESCE(?, account_status),
-          updated_at = datetime('now')
-      WHERE id = ?
-    `).run(full_name ?? null, email ?? null, phone ?? null, passwordHash, account_status ?? null, student.profile_id);
+    await execute(
+      `UPDATE profiles
+       SET full_name = COALESCE(?, full_name),
+           email = COALESCE(?, email),
+           phone = COALESCE(?, phone),
+           password_hash = COALESCE(?, password_hash),
+           account_status = COALESCE(?, account_status),
+           updated_at = datetime('now')
+       WHERE id = ?`,
+      [full_name ?? null, email ?? null, phone ?? null, passwordHash, account_status ?? null, student.profile_id]
+    );
   }
 
-  db.prepare(`
-    UPDATE student_profiles
-    SET college = COALESCE(?, college),
-        department = COALESCE(?, department),
-        graduation_year = COALESCE(?, graduation_year),
-        skills = COALESCE(?, skills),
-        updated_at = datetime('now')
-    WHERE id = ?
-  `).run(college ?? null, department ?? null, graduation_year ?? null, skills ?? null, id);
+  await execute(
+    `UPDATE student_profiles
+     SET college = COALESCE(?, college),
+         department = COALESCE(?, department),
+         graduation_year = COALESCE(?, graduation_year),
+         skills = COALESCE(?, skills),
+         updated_at = datetime('now')
+     WHERE id = ?`,
+    [college ?? null, department ?? null, graduation_year ?? null, skills ?? null, id]
+  );
 
   if (mentor_id !== undefined || batch_id !== undefined || status !== undefined) {
-    db.prepare(`
-      UPDATE student_internships
-      SET mentor_id = COALESCE(?, mentor_id),
-          batch_id = COALESCE(?, batch_id),
-          status = COALESCE(?, status),
-          updated_at = datetime('now')
-      WHERE student_id = ?
-    `).run(mentor_id ?? null, batch_id ?? null, status ?? null, id);
+    await execute(
+      `UPDATE student_internships
+       SET mentor_id = COALESCE(?, mentor_id),
+           batch_id = COALESCE(?, batch_id),
+           status = COALESCE(?, status),
+           updated_at = datetime('now')
+       WHERE student_id = ?`,
+      [mentor_id ?? null, batch_id ?? null, status ?? null, id]
+    );
   }
 
   logAudit({ req, action: 'STUDENT_UPDATED', entityType: 'student_profile', entityId: id });
@@ -316,18 +325,19 @@ router.patch('/:id', authenticate, authorize('admin'), validate(updateStudentSch
 });
 
 // DELETE /api/students/:id
-router.delete('/:id', authenticate, authorize('admin'), (req, res) => {
+router.delete('/:id', authenticate, authorize('admin'), async (req, res) => {
   const { id } = req.params;
-  const student = db.prepare(`
-    SELECT sp.id, sp.profile_id, sp.student_code, p.full_name
-    FROM student_profiles sp
-    JOIN profiles p ON p.id = sp.profile_id
-    WHERE sp.id = ?
-  `).get(id);
+  const student = await queryOne(
+    `SELECT sp.id, sp.profile_id, sp.student_code, p.full_name
+     FROM student_profiles sp
+     JOIN profiles p ON p.id = sp.profile_id
+     WHERE sp.id = ?`,
+    [id]
+  );
 
   if (!student) return res.status(404).json({ error: 'Student not found' });
 
-  db.prepare('DELETE FROM profiles WHERE id = ?').run(student.profile_id);
+  await execute('DELETE FROM profiles WHERE id = ?', [student.profile_id]);
   logAudit({
     req,
     action: 'STUDENT_DELETED',

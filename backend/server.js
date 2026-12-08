@@ -6,7 +6,7 @@ const rateLimit = require('express-rate-limit');
 const path = require('path');
 const fs = require('fs');
 
-const { uploadsDir } = require('./config/db');
+const { uploadsDir, initSchema, isPostgres } = require('./config/db');
 const { seedDatabase } = require('./config/seed');
 const { authenticate } = require('./middleware/auth');
 
@@ -22,12 +22,24 @@ const certificateRoutes = require('./routes/certificates');
 const notificationRoutes = require('./routes/notifications');
 const reportRoutes = require('./routes/reports');
 
-// Initialize & seed local SQLite database if empty
-seedDatabase();
+// Ensure schema & seed are initialized before handling any request
+const dbReadyPromise = initSchema()
+  .then(() => seedDatabase())
+  .then(() => {
+    console.log(`Database ready (${isPostgres ? 'PostgreSQL / Supabase' : 'Local SQLite'})`);
+  })
+  .catch((err) => {
+    console.error('Database initialization error:', err);
+  });
 
 const app = express();
 const PORT = process.env.PORT || 5000;
 const isProd = process.env.NODE_ENV === 'production';
+
+app.use(async (_req, _res, next) => {
+  await dbReadyPromise;
+  next();
+});
 
 // Disable server technology fingerprinting
 app.disable('x-powered-by');

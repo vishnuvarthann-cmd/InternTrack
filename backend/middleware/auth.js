@@ -1,9 +1,7 @@
 const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
-const { db, supabase, isSupabaseEnabled } = require('../config/db');
+const { queryOne, execute, supabase, isSupabaseEnabled } = require('../config/db');
 
-// Never use a static hardcoded secret in production.
-// In development, generate a random ephemeral secret if JWT_SECRET is not set.
 let JWT_SECRET = process.env.JWT_SECRET;
 if (!JWT_SECRET || JWT_SECRET.length < 32) {
   if (process.env.NODE_ENV === 'production') {
@@ -12,25 +10,16 @@ if (!JWT_SECRET || JWT_SECRET.length < 32) {
   JWT_SECRET = crypto.randomBytes(32).toString('hex');
 }
 
-// Ensure revoked_tokens table exists for secure logout & session invalidation
-db.exec(`
-  CREATE TABLE IF NOT EXISTS revoked_tokens (
-    jti TEXT PRIMARY KEY,
-    expires_at INTEGER NOT NULL
-  );
-`);
-
-function revokeToken(jti, expSeconds) {
+async function revokeToken(jti, expSeconds) {
   if (!jti) return;
   const expiresAt = expSeconds || Math.floor(Date.now() / 1000) + 7 * 24 * 3600;
-  db.prepare('INSERT OR IGNORE INTO revoked_tokens (jti, expires_at) VALUES (?, ?)').run(jti, expiresAt);
-  // Prune expired tokens periodically
-  db.prepare('DELETE FROM revoked_tokens WHERE expires_at < ?').run(Math.floor(Date.now() / 1000));
+  await execute('INSERT OR IGNORE INTO revoked_tokens (jti, expires_at) VALUES (?, ?)', [jti, expiresAt]);
+  await execute('DELETE FROM revoked_tokens WHERE expires_at < ?', [Math.floor(Date.now() / 1000)]);
 }
 
-function isTokenRevoked(jti) {
+async function isTokenRevoked(jti) {
   if (!jti) return false;
-  const row = db.prepare('SELECT 1 FROM revoked_tokens WHERE jti = ?').get(jti);
+  const row = await queryOne('SELECT 1 as ok FROM revoked_tokens WHERE jti = ?', [jti]);
   return Boolean(row);
 }
 
@@ -68,15 +57,13 @@ async function authenticate(req, res, next) {
     let userId = null;
     let decodedToken = null;
 
-    // Verify local JWT with explicit HS256 algorithm
     try {
       decodedToken = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
-      if (isTokenRevoked(decodedToken.jti)) {
+      if (await isTokenRevoked(decodedToken.jti)) {
         return res.status(401).json({ error: 'Session has been logged out' });
       }
       userId = decodedToken.sub;
     } catch {
-      // If Supabase is configured, try verifying as a Supabase JWT
       if (isSupabaseEnabled && supabase) {
         const { data, error } = await supabase.auth.getUser(token);
         if (error || !data?.user) {
@@ -88,12 +75,12 @@ async function authenticate(req, res, next) {
       }
     }
 
-    // Always load authoritative user role and status from the database (never trust client role)
-    const user = db.prepare(`
-      SELECT id, email, full_name, role, phone, avatar_url, account_status
-      FROM profiles
-      WHERE id = ?
-    `).get(userId);
+    const user = await queryOne(
+      `SELECT id, email, full_name, role, phone, avatar_url, account_status
+       FROM profiles
+       WHERE id = ?`,
+      [userId]
+    );
 
     if (!user) {
       return res.status(401).json({ error: 'User account not found' });
@@ -106,10 +93,10 @@ async function authenticate(req, res, next) {
     req.tokenMeta = decodedToken;
 
     if (user.role === 'mentor') {
-      const mentor = db.prepare('SELECT id FROM mentor_profiles WHERE profile_id = ?').get(user.id);
+      const mentor = await queryOne('SELECT id FROM mentor_profiles WHERE profile_id = ?', [user.id]);
       req.user.mentorProfileId = mentor ? mentor.id : null;
     } else if (user.role === 'student') {
-      const student = db.prepare('SELECT id FROM student_profiles WHERE profile_id = ?').get(user.id);
+      const student = await queryOne('SELECT id FROM student_profiles WHERE profile_id = ?', [user.id]);
       req.user.studentProfileId = student ? student.id : null;
     }
 

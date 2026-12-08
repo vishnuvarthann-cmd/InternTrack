@@ -1,6 +1,6 @@
 const express = require('express');
 const { v4: uuidv4 } = require('uuid');
-const { db } = require('../config/db');
+const { queryOne, queryAll, execute, withTransaction } = require('../config/db');
 const { authenticate, authorize } = require('../middleware/auth');
 const { validate } = require('../middleware/validate');
 const { attendanceMarkSchema, leaveRequestSchema } = require('../validators/schemas');
@@ -10,7 +10,7 @@ const { createNotification, notifyAdmins } = require('../utils/notify');
 const router = express.Router();
 
 // GET /api/attendance?date=YYYY-MM-DD&batch_id=&student_internship_id=&month=YYYY-MM
-router.get('/', authenticate, (req, res) => {
+router.get('/', authenticate, async (req, res) => {
   const { date, batch_id, student_internship_id, month } = req.query;
   const where = [];
   const params = [];
@@ -41,7 +41,7 @@ router.get('/', authenticate, (req, res) => {
   }
 
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
-  const records = db.prepare(`
+  const records = await queryAll(`
     SELECT a.*, si.student_id, sp.student_code, p.full_name as student_name,
            ip.domain, ib.name as batch_name
     FROM attendance a
@@ -52,9 +52,8 @@ router.get('/', authenticate, (req, res) => {
     LEFT JOIN internship_batches ib ON ib.id = si.batch_id
     ${whereSql}
     ORDER BY a.attendance_date DESC, p.full_name ASC
-  `).all(...params);
+  `, params);
 
-  // Also return summary per student_internship
   const summaryWhere = [];
   const summaryParams = [];
   if (req.user.role === 'student') {
@@ -70,7 +69,7 @@ router.get('/', authenticate, (req, res) => {
   }
   const summaryWhereSql = summaryWhere.length ? `WHERE ${summaryWhere.join(' AND ')}` : '';
 
-  const summaries = db.prepare(`
+  const summaries = (await queryAll(`
     SELECT si.id as student_internship_id, sp.student_code, p.full_name as student_name,
            ip.domain, ib.name as batch_name,
            SUM(CASE WHEN a.status = 'present' THEN 1 ELSE 0 END) as present_days,
@@ -85,61 +84,70 @@ router.get('/', authenticate, (req, res) => {
     LEFT JOIN internship_batches ib ON ib.id = si.batch_id
     LEFT JOIN attendance a ON a.student_internship_id = si.id
     ${summaryWhereSql}
-    GROUP BY si.id
+    GROUP BY si.id, sp.student_code, p.full_name, ip.domain, ib.name
     ORDER BY p.full_name ASC
-  `).all(...summaryParams).map((s) => ({
-    ...s,
-    percentage: s.applicable_days > 0 ? Number(((s.present_days / s.applicable_days) * 100).toFixed(1)) : 0
-  }));
+  `, summaryParams)).map((s) => {
+    const present = Number(s.present_days || 0);
+    const applicable = Number(s.applicable_days || 0);
+    return {
+      ...s,
+      present_days: present,
+      absent_days: Number(s.absent_days || 0),
+      leave_days: Number(s.leave_days || 0),
+      holiday_days: Number(s.holiday_days || 0),
+      applicable_days: applicable,
+      percentage: applicable > 0 ? Number(((present / applicable) * 100).toFixed(1)) : 0
+    };
+  });
 
   res.json({ records, summaries });
 });
 
 // POST /api/attendance/mark
-router.post('/mark', authenticate, authorize('admin', 'mentor'), validate(attendanceMarkSchema), (req, res) => {
+router.post('/mark', authenticate, authorize('admin', 'mentor'), validate(attendanceMarkSchema), async (req, res) => {
   const { records } = req.validated;
 
-  // Verify mentor only marks assigned interns
   if (req.user.role === 'mentor') {
     for (const rec of records) {
-      const si = db.prepare('SELECT mentor_id FROM student_internships WHERE id = ?').get(rec.student_internship_id);
+      const si = await queryOne('SELECT mentor_id FROM student_internships WHERE id = ?', [rec.student_internship_id]);
       if (!si || si.mentor_id !== req.user.mentorProfileId) {
         return res.status(403).json({ error: 'You can only mark attendance for your assigned interns' });
       }
     }
   }
 
-  const upsert = db.prepare(`
+  const upsertSql = `
     INSERT INTO attendance (id, student_internship_id, attendance_date, status, remarks, marked_by, updated_by)
     VALUES (?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(student_internship_id, attendance_date)
     DO UPDATE SET status = excluded.status, remarks = excluded.remarks, updated_by = excluded.updated_by, updated_at = datetime('now')
-  `);
+  `;
 
-  db.exec('BEGIN TRANSACTION');
   try {
-    for (const rec of records) {
-      upsert.run(uuidv4(), rec.student_internship_id, rec.attendance_date, rec.status, rec.remarks || null, req.user.id, req.user.id);
+    await withTransaction(async (tx) => {
+      for (const rec of records) {
+        await tx.execute(upsertSql, [uuidv4(), rec.student_internship_id, rec.attendance_date, rec.status, rec.remarks || null, req.user.id, req.user.id]);
 
-      const si = db.prepare(`
-        SELECT sp.profile_id FROM student_internships si
-        JOIN student_profiles sp ON sp.id = si.student_id
-        WHERE si.id = ?
-      `).get(rec.student_internship_id);
-      if (si) {
-        createNotification({
-          userId: si.profile_id,
-          title: 'Attendance Updated',
-          message: `Your attendance for ${rec.attendance_date} was marked as ${rec.status.toUpperCase()}.`,
-          category: 'attendance',
-          link: '/student/attendance'
-        });
+        const si = await tx.queryOne(
+          `SELECT sp.profile_id FROM student_internships si
+           JOIN student_profiles sp ON sp.id = si.student_id
+           WHERE si.id = ?`,
+          [rec.student_internship_id]
+        );
+        if (si) {
+          createNotification({
+            userId: si.profile_id,
+            title: 'Attendance Updated',
+            message: `Your attendance for ${rec.attendance_date} was marked as ${rec.status.toUpperCase()}.`,
+            category: 'attendance',
+            link: '/student/attendance'
+          });
+        }
       }
-    }
-    db.exec('COMMIT');
+    });
   } catch (err) {
-    db.exec('ROLLBACK');
-    return res.status(500).json({ error: 'Failed to save attendance: ' + err.message });
+    console.error('Save attendance error:', err.message);
+    return res.status(500).json({ error: 'Failed to save attendance' });
   }
 
   logAudit({
@@ -153,7 +161,7 @@ router.post('/mark', authenticate, authorize('admin', 'mentor'), validate(attend
 });
 
 // GET /api/attendance/leaves
-router.get('/leaves', authenticate, (req, res) => {
+router.get('/leaves', authenticate, async (req, res) => {
   const where = [];
   const params = [];
   if (req.user.role === 'student') {
@@ -164,7 +172,7 @@ router.get('/leaves', authenticate, (req, res) => {
     params.push(req.user.mentorProfileId || 'none');
   }
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
-  const leaves = db.prepare(`
+  const leaves = await queryAll(`
     SELECT lr.*, p.full_name as student_name, sp.student_code
     FROM leave_requests lr
     JOIN student_internships si ON si.id = lr.student_internship_id
@@ -172,27 +180,29 @@ router.get('/leaves', authenticate, (req, res) => {
     JOIN profiles p ON p.id = sp.profile_id
     ${whereSql}
     ORDER BY lr.created_at DESC
-  `).all(...params);
+  `, params);
   res.json({ data: leaves });
 });
 
 // POST /api/attendance/leaves
-router.post('/leaves', authenticate, validate(leaveRequestSchema), (req, res) => {
+router.post('/leaves', authenticate, validate(leaveRequestSchema), async (req, res) => {
   const { student_internship_id, start_date, end_date, reason } = req.validated;
   if (req.user.role === 'student') {
-    const si = db.prepare(`
-      SELECT si.id FROM student_internships si
-      JOIN student_profiles sp ON sp.id = si.student_id
-      WHERE si.id = ? AND sp.profile_id = ?
-    `).get(student_internship_id, req.user.id);
+    const si = await queryOne(
+      `SELECT si.id FROM student_internships si
+       JOIN student_profiles sp ON sp.id = si.student_id
+       WHERE si.id = ? AND sp.profile_id = ?`,
+      [student_internship_id, req.user.id]
+    );
     if (!si) return res.status(403).json({ error: 'Invalid internship record' });
   }
 
   const id = uuidv4();
-  db.prepare(`
-    INSERT INTO leave_requests (id, student_internship_id, start_date, end_date, reason, status)
-    VALUES (?, ?, ?, ?, ?, 'pending')
-  `).run(id, student_internship_id, start_date, end_date, reason);
+  await execute(
+    `INSERT INTO leave_requests (id, student_internship_id, start_date, end_date, reason, status)
+     VALUES (?, ?, ?, ?, ?, 'pending')`,
+    [id, student_internship_id, start_date, end_date, reason]
+  );
 
   notifyAdmins({
     title: 'New Leave Request',
@@ -206,24 +216,26 @@ router.post('/leaves', authenticate, validate(leaveRequestSchema), (req, res) =>
 });
 
 // PATCH /api/attendance/leaves/:id
-router.patch('/leaves/:id', authenticate, authorize('admin', 'mentor'), (req, res) => {
+router.patch('/leaves/:id', authenticate, authorize('admin', 'mentor'), async (req, res) => {
   const { status, review_notes } = req.body;
   if (!['approved', 'rejected'].includes(status)) {
     return res.status(400).json({ error: 'Status must be approved or rejected' });
   }
-  db.prepare(`
-    UPDATE leave_requests
-    SET status = ?, review_notes = ?, reviewed_by = ?, updated_at = datetime('now')
-    WHERE id = ?
-  `).run(status, review_notes || null, req.user.id, req.params.id);
+  await execute(
+    `UPDATE leave_requests
+     SET status = ?, review_notes = ?, reviewed_by = ?, updated_at = datetime('now')
+     WHERE id = ?`,
+    [status, review_notes || null, req.user.id, req.params.id]
+  );
 
-  const lr = db.prepare(`
-    SELECT sp.profile_id as student_profile_id
-    FROM leave_requests lr
-    JOIN student_internships si ON si.id = lr.student_internship_id
-    JOIN student_profiles sp ON sp.id = si.student_id
-    WHERE lr.id = ?
-  `).get(req.params.id);
+  const lr = await queryOne(
+    `SELECT sp.profile_id as student_profile_id
+     FROM leave_requests lr
+     JOIN student_internships si ON si.id = lr.student_internship_id
+     JOIN student_profiles sp ON sp.id = si.student_id
+     WHERE lr.id = ?`,
+    [req.params.id]
+  );
 
   if (lr) {
     createNotification({

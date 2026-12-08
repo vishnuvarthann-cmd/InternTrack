@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const bcrypt = require('bcryptjs');
 const { v4: uuidv4 } = require('uuid');
-const { db } = require('../config/db');
+const { queryOne, execute } = require('../config/db');
 const app = require('../server');
 
 let server;
@@ -18,20 +18,23 @@ test.before(async () => {
   testStudentProfileId = uuidv4();
   const studentProfId = uuidv4();
 
-  db.prepare(`
-    INSERT INTO profiles (id, email, password_hash, full_name, role, account_status)
-    VALUES (?, 'sec-admin@test.local', ?, 'Sec Admin', 'admin', 'active')
-  `).run(testAdminProfileId, hash);
+  await execute(
+    `INSERT INTO profiles (id, email, password_hash, full_name, role, account_status)
+     VALUES (?, 'sec-admin@test.local', ?, 'Sec Admin', 'admin', 'active')`,
+    [testAdminProfileId, hash]
+  );
 
-  db.prepare(`
-    INSERT INTO profiles (id, email, password_hash, full_name, role, account_status)
-    VALUES (?, 'sec-student@test.local', ?, 'Sec Student', 'student', 'active')
-  `).run(testStudentProfileId, hash);
+  await execute(
+    `INSERT INTO profiles (id, email, password_hash, full_name, role, account_status)
+     VALUES (?, 'sec-student@test.local', ?, 'Sec Student', 'student', 'active')`,
+    [testStudentProfileId, hash]
+  );
 
-  db.prepare(`
-    INSERT INTO student_profiles (id, profile_id, student_code, college, registration_number, department, graduation_year)
-    VALUES (?, ?, ?, 'Test College', ?, 'Computer Science', 2026)
-  `).run(studentProfId, testStudentProfileId, `SEC-${Date.now()}`, `REG-SEC-${Date.now()}`);
+  await execute(
+    `INSERT INTO student_profiles (id, profile_id, student_code, college, registration_number, department, graduation_year)
+     VALUES (?, ?, ?, 'Test College', ?, 'Computer Science', 2026)`,
+    [studentProfId, testStudentProfileId, `SEC-${Date.now()}`, `REG-SEC-${Date.now()}`]
+  );
 
   await new Promise((resolve) => {
     server = app.listen(0, () => {
@@ -61,9 +64,9 @@ test.before(async () => {
   studentToken = s.token;
 });
 
-test.after(() => {
-  db.prepare('DELETE FROM profiles WHERE id IN (?, ?)').run(testAdminProfileId, testStudentProfileId);
-  db.prepare("DELETE FROM login_attempts WHERE email = 'bruteforce@test.local'").run();
+test.after(async () => {
+  await execute('DELETE FROM profiles WHERE id IN (?, ?)', [testAdminProfileId, testStudentProfileId]);
+  await execute("DELETE FROM login_attempts WHERE email = 'bruteforce@test.local'");
   server?.close();
 });
 
@@ -92,7 +95,7 @@ test('3. RBAC and IDOR protections enforce strict role boundaries (403)', async 
   assert.equal(r1.status, 403);
 
   // Student cannot fetch QR for another student's certificate (IDOR fix)
-  const anyCert = db.prepare('SELECT id FROM certificates LIMIT 1').get();
+  const anyCert = await queryOne('SELECT id FROM certificates LIMIT 1');
   if (anyCert) {
     const r2 = await fetch(`${baseUrl}/api/certificates/${anyCert.id}/qr`, {
       headers: { Authorization: `Bearer ${studentToken}` }

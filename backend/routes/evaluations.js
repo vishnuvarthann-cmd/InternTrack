@@ -1,6 +1,6 @@
 const express = require('express');
 const { v4: uuidv4 } = require('uuid');
-const { db } = require('../config/db');
+const { queryOne, queryAll, execute } = require('../config/db');
 const { authenticate, authorize } = require('../middleware/auth');
 const { validate } = require('../middleware/validate');
 const { evaluationSchema } = require('../validators/schemas');
@@ -10,7 +10,7 @@ const { createNotification, notifyAdmins } = require('../utils/notify');
 const router = express.Router();
 
 // GET /api/evaluations
-router.get('/', authenticate, (req, res) => {
+router.get('/', authenticate, async (req, res) => {
   const where = [];
   const params = [];
 
@@ -23,7 +23,7 @@ router.get('/', authenticate, (req, res) => {
   }
 
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
-  const data = db.prepare(`
+  const data = await queryAll(`
     SELECT pe.*, p.full_name as student_name, sp.student_code, ip.domain,
            ev.full_name as evaluator_name
     FROM performance_evaluations pe
@@ -34,20 +34,21 @@ router.get('/', authenticate, (req, res) => {
     JOIN profiles ev ON ev.id = pe.evaluator_id
     ${whereSql}
     ORDER BY pe.created_at DESC
-  `).all(...params);
+  `, params);
 
   res.json({ data });
 });
 
 // POST /api/evaluations
-router.post('/', authenticate, authorize('admin', 'mentor'), validate(evaluationSchema), (req, res) => {
+router.post('/', authenticate, authorize('admin', 'mentor'), validate(evaluationSchema), async (req, res) => {
   const d = req.validated;
-  const si = db.prepare(`
-    SELECT si.*, sp.profile_id as student_profile_id
-    FROM student_internships si
-    JOIN student_profiles sp ON sp.id = si.student_id
-    WHERE si.id = ?
-  `).get(d.student_internship_id);
+  const si = await queryOne(
+    `SELECT si.*, sp.profile_id as student_profile_id
+     FROM student_internships si
+     JOIN student_profiles sp ON sp.id = si.student_id
+     WHERE si.id = ?`,
+    [d.student_internship_id]
+  );
 
   if (!si) return res.status(404).json({ error: 'Student internship not found' });
   if (req.user.role === 'mentor' && si.mentor_id !== req.user.mentorProfileId) {
@@ -59,16 +60,17 @@ router.post('/', authenticate, authorize('admin', 'mentor'), validate(evaluation
   ).toFixed(2));
 
   const id = uuidv4();
-  db.prepare(`
-    INSERT INTO performance_evaluations (
+  await execute(
+    `INSERT INTO performance_evaluations (
       id, student_internship_id, evaluator_id, evaluation_period,
       technical_skills, communication, problem_solving, task_completion, professionalism, attendance_score,
       overall_score, feedback, is_published
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    id, d.student_internship_id, req.user.id, d.evaluation_period,
-    d.technical_skills, d.communication, d.problem_solving, d.task_completion, d.professionalism, d.attendance_score,
-    overall, d.feedback, d.is_published ? 1 : 0
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      id, d.student_internship_id, req.user.id, d.evaluation_period,
+      d.technical_skills, d.communication, d.problem_solving, d.task_completion, d.professionalism, d.attendance_score,
+      overall, d.feedback, d.is_published ? 1 : 0
+    ]
   );
 
   if (d.is_published) {
