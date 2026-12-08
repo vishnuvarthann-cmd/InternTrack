@@ -36,7 +36,7 @@ function setSessionCookie(res, token) {
   res.cookie('interntrack_session', token, {
     httpOnly: true,
     secure: isProd,
-    sameSite: 'lax',
+    sameSite: isProd ? 'none' : 'lax',
     path: '/',
     maxAge: 7 * 24 * 60 * 60 * 1000
   });
@@ -117,10 +117,11 @@ router.post('/logout', authenticate, (req, res) => {
   if (req.tokenMeta?.jti) {
     revokeToken(req.tokenMeta.jti, req.tokenMeta.exp);
   }
+  const isProd = process.env.NODE_ENV === 'production';
   res.clearCookie('interntrack_session', {
     httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
-    sameSite: 'lax',
+    secure: isProd,
+    sameSite: isProd ? 'none' : 'lax',
     path: '/'
   });
   logAudit({
