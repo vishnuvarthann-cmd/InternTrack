@@ -1,10 +1,26 @@
 require('dotenv').config();
 const express = require('express');
+const Layer = require('express/lib/router/layer');
 const cors = require('cors');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
 const path = require('path');
 const fs = require('fs');
+
+// Ensure Express 4 forwards rejected promises from async route handlers to error middleware
+const origHandleRequest = Layer.prototype.handle_request;
+Layer.prototype.handle_request = function handle(req, res, next) {
+  const fn = this.handle;
+  if (fn.length > 3) return origHandleRequest.call(this, req, res, next);
+  try {
+    const result = fn(req, res, next);
+    if (result && typeof result.catch === 'function') {
+      result.catch(next);
+    }
+  } catch (err) {
+    next(err);
+  }
+};
 
 const { uploadsDir, initSchema, isPostgres } = require('./config/db');
 const { seedDatabase } = require('./config/seed');
@@ -23,12 +39,15 @@ const notificationRoutes = require('./routes/notifications');
 const reportRoutes = require('./routes/reports');
 
 // Ensure schema & seed are initialized before handling any request
+const dbState = { ready: false, mode: isPostgres ? 'postgresql' : 'sqlite', error: null };
 const dbReadyPromise = initSchema()
   .then(() => seedDatabase())
   .then(() => {
-    console.log(`Database ready (${isPostgres ? 'PostgreSQL / Supabase' : 'Local SQLite'})`);
+    dbState.ready = true;
+    console.log(`Database ready (${dbState.mode})`);
   })
   .catch((err) => {
+    dbState.error = err.message;
     console.error('Database initialization error:', err);
   });
 
@@ -150,7 +169,12 @@ app.get('/uploads/:filename', authenticate, (req, res) => {
 
 // Health check
 app.get('/api/health', (_req, res) => {
-  res.json({ status: 'ok', service: 'InternTrack API', timestamp: new Date().toISOString() });
+  res.json({
+    status: dbState.ready ? 'ok' : 'degraded',
+    service: 'InternTrack API',
+    db: dbState,
+    timestamp: new Date().toISOString()
+  });
 });
 
 // API Routes
