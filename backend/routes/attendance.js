@@ -5,7 +5,7 @@ const { authenticate, authorize } = require('../middleware/auth');
 const { validate } = require('../middleware/validate');
 const { attendanceMarkSchema, leaveRequestSchema } = require('../validators/schemas');
 const { logAudit } = require('../utils/audit');
-const { createNotification } = require('../utils/notify');
+const { createNotification, notifyAdmins } = require('../utils/notify');
 
 const router = express.Router();
 
@@ -194,6 +194,14 @@ router.post('/leaves', authenticate, validate(leaveRequestSchema), (req, res) =>
     VALUES (?, ?, ?, ?, ?, 'pending')
   `).run(id, student_internship_id, start_date, end_date, reason);
 
+  notifyAdmins({
+    title: 'New Leave Request',
+    message: `${req.user.full_name} requested leave (${start_date} to ${end_date}).`,
+    category: 'attendance',
+    link: '/admin/attendance',
+    excludeUserId: req.user.id
+  });
+
   res.status(201).json({ message: 'Leave request submitted', id });
 });
 
@@ -208,6 +216,24 @@ router.patch('/leaves/:id', authenticate, authorize('admin', 'mentor'), (req, re
     SET status = ?, review_notes = ?, reviewed_by = ?, updated_at = datetime('now')
     WHERE id = ?
   `).run(status, review_notes || null, req.user.id, req.params.id);
+
+  const lr = db.prepare(`
+    SELECT sp.profile_id as student_profile_id
+    FROM leave_requests lr
+    JOIN student_internships si ON si.id = lr.student_internship_id
+    JOIN student_profiles sp ON sp.id = si.student_id
+    WHERE lr.id = ?
+  `).get(req.params.id);
+
+  if (lr) {
+    createNotification({
+      userId: lr.student_profile_id,
+      title: `Leave Request ${status === 'approved' ? 'Approved' : 'Rejected'}`,
+      message: `Your leave request was ${status} by ${req.user.full_name}.`,
+      category: 'attendance',
+      link: '/student/attendance'
+    });
+  }
 
   logAudit({ req, action: `LEAVE_${status.toUpperCase()}`, entityType: 'leave_request', entityId: req.params.id });
   res.json({ message: `Leave request ${status}` });

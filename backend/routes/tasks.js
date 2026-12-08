@@ -6,7 +6,7 @@ const { validate } = require('../middleware/validate');
 const { upload, verifyUploadedFile } = require('../middleware/upload');
 const { taskSchema, reviewTaskSchema } = require('../validators/schemas');
 const { logAudit } = require('../utils/audit');
-const { createNotification } = require('../utils/notify');
+const { createNotification, notifyAdmins } = require('../utils/notify');
 
 const router = express.Router();
 
@@ -167,6 +167,13 @@ router.post('/:id/submit', authenticate, authorize('student'), upload.single('fi
       link: '/mentor/submissions'
     });
   }
+
+  notifyAdmins({
+    title: 'Intern Task Submitted',
+    message: `${req.user.full_name} submitted "${task.title}" for review.`,
+    category: 'task',
+    link: '/admin/tasks'
+  });
 
   res.status(201).json({ message: 'Work submitted successfully', id: subId });
 });

@@ -5,7 +5,7 @@ const { authenticate, authorize } = require('../middleware/auth');
 const { validate } = require('../middleware/validate');
 const { evaluationSchema } = require('../validators/schemas');
 const { logAudit } = require('../utils/audit');
-const { createNotification } = require('../utils/notify');
+const { createNotification, notifyAdmins } = require('../utils/notify');
 
 const router = express.Router();
 
@@ -78,6 +78,14 @@ router.post('/', authenticate, authorize('admin', 'mentor'), validate(evaluation
       message: `Your ${d.evaluation_period} evaluation is now available (Overall Score: ${overall}/10).`,
       category: 'evaluation',
       link: '/student/progress'
+    });
+
+    notifyAdmins({
+      title: 'Evaluation Submitted',
+      message: `${req.user.full_name} published "${d.evaluation_period}" (${overall}/10).`,
+      category: 'evaluation',
+      link: '/admin/completion',
+      excludeUserId: req.user.id
     });
   }
 
